@@ -1,0 +1,29 @@
+#cloud-config
+# Configurarea automata a unei masini DW (nod DW + baza lui Cassandra), rulata o singura data, la prima pornire.
+package_update: true
+
+write_files:
+  - path: /opt/app/docker-compose.yml
+    encoding: b64
+    permissions: "0644"
+    content: ${compose_b64}
+
+runcmd:
+  - curl -fsSL https://get.docker.com | sh
+  - systemctl enable --now docker
+  # adresa privata a masinii o aflam din serviciul de metadate DigitalOcean
+  - |
+    PRIVATE_IP=$(curl -s http://169.254.169.254/metadata/v1/interfaces/private/0/ipv4/address)
+    {
+      echo "IMAGE_OWNER=${image_owner}"
+      echo "IMAGE_TAG=${image_tag}"
+      echo "NODE_NAME=${node_name}"
+      echo "SERVICE_HOST=$PRIVATE_IP"
+      echo "CONSUL_ADDRESS=${consul_address}"
+    } > /opt/app/.env
+    chmod 600 /opt/app/.env
+  - |
+    if [ -n "${ghcr_token}" ]; then
+      echo "${ghcr_token}" | docker login ghcr.io -u "${ghcr_user}" --password-stdin
+    fi
+  - cd /opt/app && docker compose --env-file .env up -d

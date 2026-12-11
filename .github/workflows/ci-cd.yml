@@ -1,0 +1,158 @@
+# CI/CD pentru sistemul PAD:
+#   CI  (la orice push / pull request pe main): build + teste unitare si de integrare
+#   CD  (doar la push pe main, DOAR daca build-ul si testele au trecut):
+#         1. construieste imaginile Docker si le publica in GitHub Container Registry (ghcr.io)
+#         2. le instaleaza pe masinile din cloud, pe rand (DW-urile unul cate unul, apoi proxy-ul)
+#         3. verifica ca sistemul raspunde (smoke test)
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  # ------------------------------------------------------------------ CI
+  build-test:
+    name: Build si teste
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build DataWarehouse
+        run: dotnet build app/DataWarehouse -c Release
+
+      - name: Build SmartProxy
+        run: dotnet build app/SmartProxy -c Release
+
+      - name: Teste unitare (DataWarehouse + SmartProxy)
+        run: |
+          dotnet test app/tests/DataWarehouse.Tests -c Release --filter "Category=Unit" --logger "trx;LogFileName=dw-unit.trx"
+          dotnet test app/tests/SmartProxy.Tests -c Release --filter "Category=Unit" --logger "trx;LogFileName=proxy-unit.trx"
+
+      - name: Teste de integrare (HTTP real, JSON/XML, validare)
+        run: dotnet test app/tests/DataWarehouse.Tests -c Release --filter "Category=Integration" --logger "trx;LogFileName=dw-integration.trx"
+
+      - name: Salveaza rezultatele testelor
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: app/tests/**/TestResults/*.trx
+
+  # ------------------------------------------------------------------ CD: imagini Docker
+  publish-images:
+    name: Publica imaginile Docker
+    needs: build-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Numele proprietarului cu litere mici (cerut de ghcr.io)
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Imaginea DataWarehouse
+        uses: docker/build-push-action@v6
+        with:
+          context: app/DataWarehouse
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER }}/pad-datawarehouse:latest
+            ghcr.io/${{ env.OWNER }}/pad-datawarehouse:${{ github.sha }}
+
+      - name: Imaginea SmartProxy
+        uses: docker/build-push-action@v6
+        with:
+          context: app/SmartProxy
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER }}/pad-smartproxy:latest
+            ghcr.io/${{ env.OWNER }}/pad-smartproxy:${{ github.sha }}
+
+  # ------------------------------------------------------------------ CD: instalare in cloud
+  deploy:
+    name: Instaleaza in cloud
+    needs: publish-images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      EDGE_HOST: ${{ secrets.EDGE_HOST }}
+      DW_PRIVATE_IPS: ${{ secrets.DW_PRIVATE_IPS }}
+      DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verifica configurarea
+        id: cfg
+        run: |
+          if [ -z "$EDGE_HOST" ] || [ -z "$DW_PRIVATE_IPS" ] || [ -z "$DEPLOY_SSH_PRIVATE_KEY" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Instalarea e omisa: lipsesc secretele EDGE_HOST / DW_PRIVATE_IPS / DEPLOY_SSH_PRIVATE_KEY (infrastructura nu e creata inca)."
+          fi
+
+      - name: Configureaza SSH
+        if: steps.cfg.outputs.skip != 'true'
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          cat > ~/.ssh/config <<'CONF'
+          Host *
+            IdentityFile ~/.ssh/id_deploy
+            StrictHostKeyChecking accept-new
+            UserKnownHostsFile ~/.ssh/known_hosts
+            ServerAliveInterval 15
+          CONF
+
+      # Pe rand: cat timp un nod DW se reporneste, scrierile lui raman in coada proxy-ului si se retrimit dupa aceea
+      - name: Instaleaza nodurile DW (pe rand)
+        if: steps.cfg.outputs.skip != 'true'
+        run: |
+          for ip in $DW_PRIVATE_IPS; do
+            echo "=== DW $ip ==="
+            ssh -J "root@$EDGE_HOST" "root@$ip" \
+              "IMAGE_TAG=${{ github.sha }} GHCR_USER=${{ github.actor }} GHCR_TOKEN=${{ secrets.GITHUB_TOKEN }} bash -s" \
+              < deploy/scripts/remote-deploy.sh
+          done
+
+      - name: Instaleaza proxy-ul (edge)
+        if: steps.cfg.outputs.skip != 'true'
+        run: |
+          ssh "root@$EDGE_HOST" \
+            "IMAGE_TAG=${{ github.sha }} GHCR_USER=${{ github.actor }} GHCR_TOKEN=${{ secrets.GITHUB_TOKEN }} bash -s" \
+            < deploy/scripts/remote-deploy.sh
+
+      - name: Smoke test
+        if: steps.cfg.outputs.skip != 'true'
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS "http://$EDGE_HOST/proxy/stats" > /dev/null; then
+              echo "Proxy-ul raspunde."
+              curl -fsS "http://$EDGE_HOST/proxy/stats"
+              echo
+              exit 0
+            fi
+            echo "Astept proxy-ul ($i/30)..."
+            sleep 5
+          done
+          echo "Proxy-ul nu raspunde dupa instalare." >&2
+          exit 1

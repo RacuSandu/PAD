@@ -1,0 +1,165 @@
+# Mediu LOCAL (dezvoltare): tot sistemul pe un singur calculator.
+#
+#   client --> smart-proxy:8080 --(Round-Robin pentru GET, broadcast pentru PUT/POST)--> dw1 / dw2 / dw3
+#                  |                                                                      |      |      |
+#                  +--> Consul (descoperire instante)                                    db1    db2    db3   (cate o baza Cassandra
+#                  +--> Redis master + 2 replici (cache, clienti, coada de scrieri)                          separata pentru fiecare DW)
+#
+# Pornire:  docker compose up --build        (prima data dureaza cateva minute: pornesc 3 baze Cassandra)
+# Date de test:  scripts/populate.ps1  (sau populate.sh)
+
+services:
+
+  consul:
+    image: hashicorp/consul:latest
+    container_name: consul
+    command: agent -dev -client=0.0.0.0 -ui
+    ports:
+      - "8500:8500"              # interfata web Consul: http://localhost:8500
+
+  # ======================= Redis: master + 2 replici (copii de rezerva), cu persistenta pe disc =======================
+  redis-master:
+    image: redis:7-alpine
+    container_name: redis-master
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-master-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-replica1:
+    image: redis:7-alpine
+    container_name: redis-replica1
+    command: ["redis-server", "--appendonly", "yes", "--replicaof", "redis-master", "6379"]
+    volumes:
+      - redis-replica1-data:/data
+    depends_on:
+      redis-master:
+        condition: service_healthy
+
+  redis-replica2:
+    image: redis:7-alpine
+    container_name: redis-replica2
+    command: ["redis-server", "--appendonly", "yes", "--replicaof", "redis-master", "6379"]
+    volumes:
+      - redis-replica2-data:/data
+    depends_on:
+      redis-master:
+        condition: service_healthy
+
+  # ======================= Cele 3 baze de date Cassandra: SEPARATE fizic, cate una pentru fiecare DW =======================
+  db1:
+    image: cassandra:4.1
+    container_name: db1
+    environment: &cassandra-env
+      CASSANDRA_CLUSTER_NAME: pad-db1
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+    volumes:
+      - db1-data:/var/lib/cassandra
+    healthcheck: &cassandra-health
+      test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 15s
+      retries: 30
+      start_period: 60s
+
+  db2:
+    image: cassandra:4.1
+    container_name: db2
+    environment:
+      <<: *cassandra-env
+      CASSANDRA_CLUSTER_NAME: pad-db2
+    volumes:
+      - db2-data:/var/lib/cassandra
+    healthcheck: *cassandra-health
+
+  db3:
+    image: cassandra:4.1
+    container_name: db3
+    environment:
+      <<: *cassandra-env
+      CASSANDRA_CLUSTER_NAME: pad-db3
+    volumes:
+      - db3-data:/var/lib/cassandra
+    healthcheck: *cassandra-health
+
+  # ======================= Nodurile data-warehouse: fiecare cu baza ei =======================
+  dw1:
+    build: ./DataWarehouse
+    container_name: dw1
+    environment: &dw-env
+      NODE_NAME: dw1
+      SERVICE_ID: dw1
+      SERVICE_HOST: dw1
+      SERVICE_PORT: "8080"
+      CONSUL_ADDRESS: http://consul:8500
+      CASSANDRA_HOSTS: db1
+      CASSANDRA_KEYSPACE: pad
+      CASSANDRA_RF: "1"          # baza fiecarui nod are un singur nod Cassandra
+      RUN_MIGRATIONS: "true"     # fiecare nod isi creeaza schema in baza lui
+      SEED_DATA: "false"         # datele se incarca prin proxy (replicate pe toate nodurile)
+    depends_on:
+      consul:
+        condition: service_started
+      db1:
+        condition: service_healthy
+
+  dw2:
+    build: ./DataWarehouse
+    container_name: dw2
+    environment:
+      <<: *dw-env
+      NODE_NAME: dw2
+      SERVICE_ID: dw2
+      SERVICE_HOST: dw2
+      CASSANDRA_HOSTS: db2
+    depends_on:
+      consul:
+        condition: service_started
+      db2:
+        condition: service_healthy
+
+  dw3:
+    build: ./DataWarehouse
+    container_name: dw3
+    environment:
+      <<: *dw-env
+      NODE_NAME: dw3
+      SERVICE_ID: dw3
+      SERVICE_HOST: dw3
+      CASSANDRA_HOSTS: db3
+    depends_on:
+      consul:
+        condition: service_started
+      db3:
+        condition: service_healthy
+
+  # ======================= Smart proxy: singurul punct de intrare pentru clienti =======================
+  smart-proxy:
+    build: ./SmartProxy
+    container_name: smart-proxy
+    environment:
+      CONSUL_ADDRESS: http://consul:8500
+      SERVICE_NAME: dw
+      REDIS_CONNECTION: redis-master:6379,redis-replica1:6379,redis-replica2:6379
+      CACHE_TTL_SECONDS: "30"
+    ports:
+      - "8080:8080"              # clientii vorbesc doar cu proxy-ul: http://localhost:8080
+    depends_on:
+      - consul
+      - redis-master
+      - dw1
+      - dw2
+      - dw3
+
+volumes:
+  db1-data:
+  db2-data:
+  db3-data:
+  redis-master-data:
+  redis-replica1-data:
+  redis-replica2-data:

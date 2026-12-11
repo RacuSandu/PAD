@@ -1,0 +1,7 @@
+#!/bin/sh
+# Ruleaza testele inainte de fiecare "git push". Daca pica ceva, push-ul este oprit.
+echo "== Rulez testele inainte de push =="
+cd "$(git rev-parse --show-toplevel)/app" || exit 1
+dotnet test tests/DataWarehouse.Tests -c Release --nologo -v q || { echo "Teste DataWarehouse picate - push oprit."; exit 1; }
+dotnet test tests/SmartProxy.Tests -c Release --nologo -v q   || { echo "Teste SmartProxy picate - push oprit."; exit 1; }
+echo "== Toate testele au trecut, push permis =="

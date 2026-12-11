@@ -1,0 +1,55 @@
+# Publica frontend-ul pe GitHub Pages, DOAR daca testele (unitare + integrare) trec.
+# Setare necesara o singura data: GitHub -> Settings -> Pages -> Source: "GitHub Actions".
+name: Deploy frontend pe GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Teste (unitare + integrare)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Teste unitare
+        run: |
+          dotnet test app/tests/DataWarehouse.Tests -c Release --filter "Category=Unit"
+          dotnet test app/tests/SmartProxy.Tests -c Release --filter "Category=Unit"
+      - name: Teste de integrare
+        run: dotnet test app/tests/DataWarehouse.Tests -c Release --filter "Category=Integration"
+
+  deploy:
+    name: Publica pe Pages
+    needs: test            # fara teste trecute, nu se publica nimic
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construieste site-ul static
+        run: |
+          mkdir _site
+          cp app/SmartProxy/wwwroot/index.html _site/index.html
+          cp site/mock-api.js _site/mock-api.js
+          sed -i '0,/<script>/s//<script src="mock-api.js"><\/script>\n<script>/' _site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

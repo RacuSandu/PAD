@@ -1,0 +1,27 @@
+#cloud-config
+# Configurarea automata a masinii "edge" (rulata o singura data, la prima pornire).
+package_update: true
+
+write_files:
+  - path: /opt/app/docker-compose.yml
+    encoding: b64
+    permissions: "0644"
+    content: ${compose_b64}
+  - path: /opt/app/.env
+    permissions: "0600"
+    content: |
+      IMAGE_OWNER=${image_owner}
+      IMAGE_TAG=${image_tag}
+      REDIS_CONNECTION='${redis_connection}'
+      REDIS_SKIP_CERT_VALIDATION=${redis_skip_cert}
+      CACHE_TTL_SECONDS=${cache_ttl}
+      COMPOSE_PROFILES=${compose_profiles}
+
+runcmd:
+  - curl -fsSL https://get.docker.com | sh
+  - systemctl enable --now docker
+  - |
+    if [ -n "${ghcr_token}" ]; then
+      echo "${ghcr_token}" | docker login ghcr.io -u "${ghcr_user}" --password-stdin
+    fi
+  - cd /opt/app && docker compose --env-file .env up -d

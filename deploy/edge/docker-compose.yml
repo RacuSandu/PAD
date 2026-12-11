@@ -1,0 +1,36 @@
+# Masina "edge" din cloud: punctul de intrare. Ruleaza reverse proxy-ul (Smart Proxy) si Consul.
+# Variabilele (${...}) vin din /opt/app/.env, creat automat de Terraform (cloud-init).
+services:
+
+  consul:
+    image: hashicorp/consul:latest
+    command: agent -dev -client=0.0.0.0 -ui
+    ports:
+      - "8500:8500"              # doar din reteaua privata (firewall); UI-ul se vede printr-un tunel SSH
+    restart: unless-stopped
+
+  smart-proxy:
+    image: ghcr.io/${IMAGE_OWNER}/pad-smartproxy:${IMAGE_TAG:-latest}
+    environment:
+      CONSUL_ADDRESS: http://consul:8500
+      SERVICE_NAME: dw
+      REDIS_CONNECTION: ${REDIS_CONNECTION}
+      REDIS_SKIP_CERT_VALIDATION: ${REDIS_SKIP_CERT_VALIDATION:-false}
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-30}
+    ports:
+      - "80:8080"                # portul 80 al masinii = intrarea publica in sistem
+    depends_on:
+      - consul
+    restart: unless-stopped
+
+  # Doar daca NU folosim Redis gestionat din cloud (COMPOSE_PROFILES=local-redis): Redis in container
+  redis:
+    image: redis:7-alpine
+    profiles: ["local-redis"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+volumes:
+  redis-data:

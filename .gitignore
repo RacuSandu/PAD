@@ -1,0 +1,14 @@
+# .NET
+bin/
+obj/
+TestResults/
+*.user
+.vs/
+
+# Terraform: starea si valorile secrete NU intra in Git
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/terraform.tfvars
+infra/terraform/crash.log
+*.auto.tfvars

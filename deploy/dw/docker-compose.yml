@@ -1,0 +1,42 @@
+# Masina "dw" din cloud: un nod data-warehouse si BAZA LUI Cassandra, separata fizic de celelalte noduri.
+# Variabilele (${...}) vin din /opt/app/.env, creat automat de Terraform (cloud-init).
+services:
+
+  db:
+    image: cassandra:4.1
+    environment:
+      CASSANDRA_CLUSTER_NAME: pad-${NODE_NAME}
+      MAX_HEAP_SIZE: 768M
+      HEAP_NEWSIZE: 192M
+    volumes:
+      - db-data:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 15s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+  dw:
+    image: ghcr.io/${IMAGE_OWNER}/pad-datawarehouse:${IMAGE_TAG:-latest}
+    environment:
+      NODE_NAME: ${NODE_NAME}
+      SERVICE_ID: ${NODE_NAME}
+      SERVICE_HOST: ${SERVICE_HOST}          # adresa privata a masinii (o vede Consul-ul de pe "edge")
+      SERVICE_PORT: "8080"
+      CONSUL_ADDRESS: ${CONSUL_ADDRESS}
+      CASSANDRA_HOSTS: db
+      CASSANDRA_KEYSPACE: pad
+      CASSANDRA_RF: "1"
+      RUN_MIGRATIONS: "true"
+      SEED_DATA: "false"
+    ports:
+      - "8080:8080"                          # accesibil doar din reteaua privata (firewall)
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db-data:

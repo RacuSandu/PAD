@@ -1,0 +1,14 @@
+# Copiaza acest fisier ca terraform.tfvars si completeaza. (terraform.tfvars nu intra in Git.)
+# Token-ul NU se pune aici: exporta-l ca variabila de mediu TF_VAR_do_token.
+
+github_owner = "numele-tau-github-cu-litere-mici"
+
+# Optional (valorile implicite sunt in variables.tf):
+# region              = "fra1"
+# dw_count            = 2
+# ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+# use_managed_cache   = true      # false = Redis in container, daca serviciul gestionat nu e disponibil
+# cache_engine        = "valkey"
+# cache_version       = "8"
+# ghcr_user           = "numele-tau-github"   # doar daca imaginile Docker sunt private
+# ghcr_token          = "ghp_..."             # PAT cu read:packages
