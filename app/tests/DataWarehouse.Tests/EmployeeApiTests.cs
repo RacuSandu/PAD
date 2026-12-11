@@ -162,7 +162,8 @@ public class EmployeeApiTests : IClassFixture<DwFactory>
     public async Task Update_endpoint_returns_304_when_nothing_changed()
     {
         var request = new HttpRequestMessage(HttpMethod.Get, "/update/employees");
-        request.Headers.Add("If-Modified-Since", DateTime.UtcNow.AddDays(30).ToString("R"));
+        // 2100: un alt test scrie un angajat cu X-Timestamp in 2030 in aceeasi baza in memorie, deci data trebuie sa fie dupa el
+        request.Headers.Add("If-Modified-Since", new DateTime(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc).ToString("R"));
 
         HttpResponseMessage response = await _client.SendAsync(request);
 
